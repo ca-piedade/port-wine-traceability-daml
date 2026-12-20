@@ -1,0 +1,239 @@
+-- | Porto Wine Traceability — core smart contract.
+--
+-- Models the lifecycle of a PDO-certified Port wine batch as it moves through a
+-- permissioned consortium (Quinta -> Winery -> IVDP -> Distributor -> Retailer ->
+-- Consumer). One `WineBatch` contract = one active, immutable fact on the ledger;
+-- every state change archives the old contract and creates a new one (UTXO model),
+-- so `history` is an append-only audit trail.
+--
+-- DESIGN NOTE (defend in oral): custody transfer uses a *propose / accept* pattern.
+-- In DAML a contract's signatory cannot unilaterally add a NEW party as signatory,
+-- because that new party must authorize being bound. So the current owner PROPOSES a
+-- transfer (TransferProposal) and the new owner ACCEPTS, which is when their authority
+-- enters the transaction. We anchor provenance with the immutable `vineyard` field and
+-- the `history` log rather than by making the vineyard a permanent co-signatory.
+module WineBatch where
+
+import DA.Text qualified as T
+
+-- ---------------------------------------------------------------------------
+-- Auxiliary data types (Task 3.1)
+-- ---------------------------------------------------------------------------
+
+-- | Where the batch came from. GPS + Quinta + region identify the parcel.
+data Origin = Origin
+  with
+    gps    : Text   -- e.g. "41.15N, 7.78W"
+    quinta : Text   -- e.g. "Quinta do Noval"
+    region : Text   -- e.g. "Douro"
+  deriving (Eq, Show)
+
+-- | One immutable entry in the batch's audit trail. Appended, never edited.
+data Event = Event
+  with
+    actor     : Party
+    timestamp : Time
+    action    : Text   -- e.g. "HARVEST", "TRANSFER", "CERTIFIED", "RECALL"
+    details   : Text
+  deriving (Eq, Show)
+
+-- | Lifecycle state machine:
+--   PENDING -> CERTIFIED  (IssueCertification)
+--   PENDING -> REJECTED   (RejectCertification, terminal)
+--   CERTIFIED -> RECALLED (RecallBatch, terminal — blocks transfers)
+data BatchStatus = Pending | Certified | Rejected | Recalled
+  deriving (Eq, Show)
+
+-- | Public, sanitized view returned to a consumer scanning the QR code.
+--   Deliberately omits fermentation notes, individual IoT temperatures and
+--   commercial/logistics information (Task 3.4).
+data ProvenanceSummary = ProvenanceSummary
+  with
+    batchId            : Text
+    origin             : Origin
+    harvestDate        : Time
+    grapeVariety       : Text
+    status             : BatchStatus
+    certificationHash  : Optional Text
+    publicHistory      : [Text]   -- high-level action labels only
+  deriving (Eq, Show)
+
+-- ---------------------------------------------------------------------------
+-- Main template (Tasks 3.1, 3.3, 3.4, 3.5)
+-- ---------------------------------------------------------------------------
+
+template WineBatch
+  with
+    batchId           : Text
+    origin            : Origin
+    harvestDate       : Time
+    grapeVariety      : Text
+    vineyard          : Party          -- original creator (Quinta) — provenance anchor
+    currentOwner      : Party          -- party currently in custody (the signatory)
+    ivdp              : Party          -- certification authority / regulator
+    retailer          : Party          -- final retailer (consumer-facing)
+    history           : [Event]
+    certificationHash : Optional Text  -- SHA-256 of the DOC PDF; full PDF stays off-chain
+    ipfsCid           : Optional Text  -- off-chain reference to the full certificate
+    status            : BatchStatus
+    bottleQR          : Text
+  where
+    -- Design decisions (defend in oral):
+    --  * signatory currentOwner: the party responsible for the current state
+    --    authorizes it; on transfer, custody (and signing duty) moves with the batch.
+    --  * observer ivdp, retailer: they must SEE the batch (regulator oversight,
+    --    retailer fulfilment) but cannot unilaterally change it.
+    signatory currentOwner
+    observer ivdp, retailer
+
+    -- Validations (Task 3.1): in DAML `ensure` plays the role of Corda's verify().
+    ensure
+         isValidBatchId batchId         -- format PW-YYYY-NNNN
+      && grapeVariety /= ""             -- non-empty grape variety
+      -- NB: "harvestDate in the past" is checked at creation time via getTime in the
+      -- script/flow, since `ensure` cannot read the ledger clock.
+
+    -- --- Task 3.2: propose a custody transfer ---------------------------
+    -- Current owner proposes; the new owner accepts (see TransferProposal below).
+    choice ProposeTransfer : ContractId TransferProposal
+      with
+        newOwner      : Party
+        logisticsNote : Optional Text   -- e.g. "Temp 14-16C, Lisboa->Oslo"
+        now           : Time
+      controller currentOwner
+      do
+        assertMsg "Cannot transfer a RECALLED batch" (status /= Recalled)
+        create TransferProposal with
+          batch = this
+          newOwner
+          logisticsNote
+          proposedAt = now
+
+    -- --- Task 3.2 helper: log a production event (no change of owner) -----
+    choice LogProductionEvent : ContractId WineBatch
+      with
+        note : Text
+        now  : Time
+      controller currentOwner
+      do
+        let ev = Event with
+                   actor = currentOwner; timestamp = now
+                   action = "PRODUCTION"; details = note
+        create this with history = history <> [ev]
+
+    -- --- Task 3.3: certification workflow --------------------------------
+    -- Winery asks the IVDP to certify.
+    choice RequestCertification : ContractId WineBatch
+      with
+        now : Time
+      controller currentOwner
+      do
+        assertMsg "Only PENDING batches can request certification" (status == Pending)
+        let ev = Event with
+                   actor = currentOwner; timestamp = now
+                   action = "CERT_REQUESTED"; details = "Certification requested from IVDP"
+        create this with history = history <> [ev]
+
+    -- IVDP issues certification: stores hash on-chain, PDF stays off-chain (IPFS).
+    choice IssueCertification : ContractId WineBatch
+      with
+        hash : Text
+        cid  : Text
+        now  : Time
+      controller ivdp
+      do
+        assertMsg "Can only certify a PENDING batch" (status == Pending)
+        let ev = Event with
+                   actor = ivdp; timestamp = now
+                   action = "CERTIFIED"; details = "IVDP DOC issued, hash=" <> hash
+        create this with
+          status = Certified
+          certificationHash = Some hash
+          ipfsCid = Some cid
+          history = history <> [ev]
+
+    -- IVDP rejects certification (terminal).
+    choice RejectCertification : ContractId WineBatch
+      with
+        reason : Text
+        now    : Time
+      controller ivdp
+      do
+        assertMsg "Can only reject a PENDING batch" (status == Pending)
+        let ev = Event with
+                   actor = ivdp; timestamp = now
+                   action = "REJECTED"; details = reason
+        create this with status = Rejected; history = history <> [ev]
+
+    -- --- Task 3.5: recall (IVDP only) -----------------------------------
+    choice RecallBatch : ContractId WineBatch
+      with
+        reason : Text
+        now    : Time
+      controller ivdp
+      do
+        assertMsg "Can only recall a CERTIFIED batch" (status == Certified)
+        let ev = Event with
+                   actor = ivdp; timestamp = now
+                   action = "RECALL"; details = reason
+        create this with status = Recalled; history = history <> [ev]
+
+    -- --- Task 3.4: consumer verification (read-only, sanitized) ----------
+    -- Non-consuming: scanning a QR code must not alter the ledger.
+    nonconsuming choice VerifyProvenance : ProvenanceSummary
+      with
+        scannedQR : Text
+      controller retailer   -- retailer calls on behalf of the consumer
+      do
+        assertMsg "QR code does not match this batch" (scannedQR == bottleQR)
+        pure ProvenanceSummary with
+          batchId
+          origin
+          harvestDate
+          grapeVariety
+          status
+          certificationHash
+          publicHistory = map (\e -> e.action) history  -- labels only, no sensitive details
+
+-- ---------------------------------------------------------------------------
+-- Custody transfer proposal (Task 3.2 — propose/accept)
+-- ---------------------------------------------------------------------------
+
+template TransferProposal
+  with
+    batch         : WineBatch        -- snapshot of the batch being transferred
+    newOwner      : Party
+    logisticsNote : Optional Text
+    proposedAt    : Time
+  where
+    signatory batch.currentOwner     -- the proposer
+    observer newOwner, batch.ivdp, batch.retailer
+
+    -- New owner accepts: a fresh WineBatch is created with them as owner.
+    choice AcceptTransfer : ContractId WineBatch
+      controller newOwner
+      do
+        let ev = Event with
+                   actor = newOwner; timestamp = proposedAt
+                   action = "TRANSFER"
+                   details = "Custody " <> show batch.currentOwner <> " -> "
+                               <> show newOwner <> optionalNote logisticsNote
+        create batch with
+          currentOwner = newOwner
+          history = batch.history <> [ev]
+
+    -- New owner declines: custody returns unchanged to the original owner.
+    choice RejectTransfer : ContractId WineBatch
+      controller newOwner
+      do create batch
+
+-- ---------------------------------------------------------------------------
+-- Helpers
+-- ---------------------------------------------------------------------------
+
+-- | batchId must look like PW-YYYY-NNNN (e.g. PW-2026-0042 -> length 12, "PW-" prefix).
+isValidBatchId : Text -> Bool
+isValidBatchId bid = T.isPrefixOf "PW-" bid && T.length bid == 12
+
+optionalNote : Optional Text -> Text
+optionalNote = optional "" (\n -> " (" <> n <> ")")

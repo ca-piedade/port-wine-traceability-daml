@@ -1,0 +1,23 @@
+// ===========================================================================
+// Canton bootstrap script — Porto Wine Traceability
+// ---------------------------------------------------------------------------
+// Run inside the Canton console, or pass it on startup:
+//   bin/canton --config config/canton.conf --bootstrap config/bootstrap.canton
+//
+// It starts the consensus node (domain) + the participant, connects them, and
+// uploads the compiled contracts so the ledger is ready for the test scripts.
+// ===========================================================================
+
+// 1. Start the consensus node (Sequencer + Mediator) and the participant.
+winedomain.start()
+participant1.start()
+
+// 2. Connect the participant to the domain (the consensus service).
+participant1.domains.connect_local(winedomain)
+
+// 3. Upload the compiled contracts (.dar). Run `daml build` first.
+participant1.dars.upload("./.daml/dist/porto-wine-traceability-0.1.0.dar")
+
+// 4. Health check — should show domain + participant running and connected.
+//    >> Screenshot this output for the report (Evidence 1).
+health.status

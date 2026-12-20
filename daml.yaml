@@ -1,0 +1,11 @@
+sdk-version: 2.10.4
+name: porto-wine-traceability
+source: daml
+version: 0.1.0
+dependencies:
+  - daml-prim
+  - daml-stdlib
+  - daml-script
+# `daml start` runs this script to populate the ledger, then opens Navigator.
+init-script: Tests.EndToEnd:testFullLifecycle
+start-navigator: yes

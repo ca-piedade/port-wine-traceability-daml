@@ -1,0 +1,19 @@
+# DAML
+.daml/
+*.dar
+*.dalf
+
+# Build / IDE
+dist/
+.vscode/
+.idea/
+*.log
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Office / temp / lock files
+.~lock.*#
+~$*
+*.tmp

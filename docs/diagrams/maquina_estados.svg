@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 560" font-family="Segoe UI, Arial, sans-serif">
+  <defs>
+    <marker id="arr" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth">
+      <path d="M0,0 L8,3 L0,6 z" fill="#444"/>
+    </marker>
+  </defs>
+  <rect width="960" height="560" fill="#ffffff"/>
+  <text x="480" y="36" text-anchor="middle" font-size="22" font-weight="700" fill="#5a1626">Anexo B — Máquina de Estados do WineBatch</text>
+  <text x="480" y="58" text-anchor="middle" font-size="13" fill="#666">Cada transição arquiva o contrato e cria um novo (modelo UTXO); history é append-only</text>
+
+  <!-- start dot -->
+  <circle cx="120" cy="150" r="8" fill="#444"/>
+  <line x1="128" y1="150" x2="195" y2="150" stroke="#444" stroke-width="2" marker-end="url(#arr)"/>
+  <text x="135" y="140" font-size="11" fill="#777">create</text>
+
+  <!-- PENDING -->
+  <rect x="200" y="118" width="170" height="64" rx="32" fill="#fff4d6" stroke="#8a6d1f" stroke-width="2"/>
+  <text x="285" y="148" text-anchor="middle" font-size="17" font-weight="700" fill="#6b540f">PENDING</text>
+  <text x="285" y="168" text-anchor="middle" font-size="10" fill="#888">lote criado, por certificar</text>
+
+  <!-- CERTIFIED -->
+  <rect x="540" y="118" width="170" height="64" rx="32" fill="#e3efe1" stroke="#3f6b3f" stroke-width="2"/>
+  <text x="625" y="148" text-anchor="middle" font-size="17" font-weight="700" fill="#2f5630">CERTIFIED</text>
+  <text x="625" y="168" text-anchor="middle" font-size="10" fill="#888">DOC emitida pelo IVDP</text>
+
+  <!-- REJECTED (terminal) -->
+  <rect x="200" y="350" width="170" height="64" rx="32" fill="#f6e0e0" stroke="#9b2c2c" stroke-width="2"/>
+  <text x="285" y="380" text-anchor="middle" font-size="16" font-weight="700" fill="#7a2020">REJECTED</text>
+  <text x="285" y="400" text-anchor="middle" font-size="10" fill="#888">terminal</text>
+
+  <!-- RECALLED (terminal) -->
+  <rect x="540" y="350" width="170" height="64" rx="32" fill="#f6e0e0" stroke="#9b2c2c" stroke-width="2"/>
+  <text x="625" y="380" text-anchor="middle" font-size="16" font-weight="700" fill="#7a2020">RECALLED</text>
+  <text x="625" y="400" text-anchor="middle" font-size="10" fill="#888">terminal · bloqueia transferências</text>
+
+  <!-- PENDING -> CERTIFIED -->
+  <line x1="370" y1="150" x2="535" y2="150" stroke="#444" stroke-width="2" marker-end="url(#arr)"/>
+  <text x="452" y="140" text-anchor="middle" font-size="12" font-weight="600" fill="#2f5630">IssueCertification</text>
+  <text x="452" y="166" text-anchor="middle" font-size="10" fill="#888">(IVDP)</text>
+
+  <!-- PENDING -> REJECTED -->
+  <line x1="285" y1="182" x2="285" y2="345" stroke="#444" stroke-width="2" marker-end="url(#arr)"/>
+  <text x="295" y="268" font-size="12" font-weight="600" fill="#7a2020">RejectCertification</text>
+  <text x="295" y="284" font-size="10" fill="#888">(IVDP)</text>
+
+  <!-- CERTIFIED -> RECALLED -->
+  <line x1="625" y1="182" x2="625" y2="345" stroke="#444" stroke-width="2" marker-end="url(#arr)"/>
+  <text x="635" y="268" font-size="12" font-weight="600" fill="#7a2020">RecallBatch</text>
+  <text x="635" y="284" font-size="10" fill="#888">(IVDP)</text>
+
+  <!-- self loops: transfers / production allowed in PENDING & CERTIFIED -->
+  <path d="M225,118 C205,80 365,80 345,118" fill="none" stroke="#7a6f99" stroke-width="1.8" marker-end="url(#arr)"/>
+  <text x="285" y="74" text-anchor="middle" font-size="10" fill="#5b507e">TransferCustody · LogProductionEvent</text>
+
+  <path d="M565,118 C545,80 705,80 685,118" fill="none" stroke="#7a6f99" stroke-width="1.8" marker-end="url(#arr)"/>
+  <text x="625" y="74" text-anchor="middle" font-size="10" fill="#5b507e">TransferCustody</text>
+
+  <!-- legend -->
+  <rect x="200" y="460" width="510" height="74" rx="8" fill="#faf6f7" stroke="#ddd"/>
+  <text x="216" y="482" font-size="12" font-weight="700" fill="#5a1626">Notas</text>
+  <text x="216" y="502" font-size="11" fill="#555">• Transições de estado só pelo IVDP; transferências de custódia usam propose/accept.</text>
+  <text x="216" y="520" font-size="11" fill="#555">• VerifyProvenance é não-consumidora (leitura): não altera o estado, válida em qualquer fase.</text>
+</svg>

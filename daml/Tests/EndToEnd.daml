@@ -1,0 +1,83 @@
+-- | Part 4: full end-to-end lifecycle of batch PW-2026-0042.
+--
+-- Run with: daml test   (or `daml start` and inspect in Navigator)
+--
+-- Steps (assignment grid):
+--   1 Quinta creates WineBatch PW-2026-0042            -> PENDING
+--   2 Quinta TransferCustody -> Sandeman Winery
+--   3 Sandeman logs production (fermentation + ageing)
+--   4 Sandeman RequestCertification -> IVDP
+--   5 IVDP IssueCertification (hash + IPFS cid)         -> CERTIFIED
+--   6 Sandeman TransferCustody -> LogisTrans (14-16C)
+--   7 LogisTrans TransferCustody -> ViniShop Oslo
+--   8 Consumer VerifyProvenance via QR-NFC-88421        -> CERTIFIED (public view)
+module Tests.EndToEnd where
+
+import Daml.Script
+import WineBatch
+import DA.Time (time)
+import DA.Date (date, Month(..))
+import DA.Assert ((===))
+
+testFullLifecycle : Script ()
+testFullLifecycle = do
+  -- Allocate the consortium parties
+  quinta    <- allocateParty "QuintaDoVale"
+  sandeman  <- allocateParty "SandemanWinery"
+  ivdp      <- allocateParty "IVDP"
+  logis     <- allocateParty "LogisTrans"
+  vinishop  <- allocateParty "ViniShopOslo"
+
+  now <- getTime
+
+  -- Step 1: Quinta creates the batch (PENDING)
+  let harvest = time (date 2025 Sep 18) 9 45 0
+  batch1 <- submitMulti [quinta] [] $ createCmd WineBatch with
+    batchId = "PW-2026-0042"
+    origin = Origin with gps = "41.15N, 7.78W"; quinta = "Quinta do Noval"; region = "Douro"
+    harvestDate = harvest
+    grapeVariety = "Touriga Nacional 85%"
+    vineyard = quinta
+    currentOwner = quinta
+    ivdp = ivdp
+    retailer = vinishop
+    history = []
+    certificationHash = None
+    ipfsCid = None
+    status = Pending
+    bottleQR = "QR-NFC-88421"
+
+  -- Step 2: Quinta -> Sandeman Winery (propose + accept)
+  prop1  <- submitMulti [quinta] [] $ exerciseCmd batch1 ProposeTransfer with
+    newOwner = sandeman; logisticsNote = None; now
+  batch2 <- submitMulti [sandeman] [] $ exerciseCmd prop1 AcceptTransfer
+
+  -- Step 3: Sandeman logs production
+  batch3 <- submitMulti [sandeman] [] $ exerciseCmd batch2 LogProductionEvent with
+    note = "Fermentacao 18 dias, envelhecimento 18 meses"; now
+
+  -- Step 4: Sandeman requests certification
+  batch4 <- submitMulti [sandeman] [] $ exerciseCmd batch3 RequestCertification with now
+
+  -- Step 5: IVDP certifies (-> CERTIFIED)
+  batch5 <- submitMulti [ivdp] [] $ exerciseCmd batch4 IssueCertification with
+    hash = "sha256:a3f8bc9d..."; cid = "QmXyz123..."; now
+
+  -- Step 6: Sandeman -> LogisTrans (temperature-controlled)
+  prop2  <- submitMulti [sandeman] [] $ exerciseCmd batch5 ProposeTransfer with
+    newOwner = logis; logisticsNote = Some "Temp 14-16C, Lisboa->Oslo"; now
+  batch6 <- submitMulti [logis] [] $ exerciseCmd prop2 AcceptTransfer
+
+  -- Step 7: LogisTrans -> ViniShop Oslo
+  prop3  <- submitMulti [logis] [] $ exerciseCmd batch6 ProposeTransfer with
+    newOwner = vinishop; logisticsNote = None; now
+  batch7 <- submitMulti [vinishop] [] $ exerciseCmd prop3 AcceptTransfer
+
+  -- Step 8: Consumer verifies via QR (public, sanitized view)
+  summary <- submitMulti [vinishop] [] $ exerciseCmd batch7 VerifyProvenance with
+    scannedQR = "QR-NFC-88421"
+
+  summary.status === Certified
+  summary.batchId === "PW-2026-0042"
+
+  pure ()

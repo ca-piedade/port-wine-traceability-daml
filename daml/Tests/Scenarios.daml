@@ -1,0 +1,93 @@
+-- | Extra test scenarios beyond the happy path:
+--   * Task 3.5 — RecallBatch blocks further transfers
+--   * Task 3.3 — RejectCertification ends the lifecycle (REJECTED)
+--
+-- Run with: daml test
+module Tests.Scenarios where
+
+import Daml.Script
+import WineBatch
+import DA.Date (date, Month(..))
+import DA.Time (time)
+import DA.Assert ((===))
+
+-- A fresh PENDING batch owned by `quinta`. Helper to avoid repetition.
+newBatch : Party -> Party -> Party -> Text -> Text -> WineBatch
+newBatch quinta ivdp vinishop bId qr = WineBatch with
+  batchId = bId
+  origin = Origin with gps = "41.15N, 7.78W"; quinta = "Quinta do Noval"; region = "Douro"
+  harvestDate = time (date 2025 Sep 18) 9 45 0
+  grapeVariety = "Touriga Nacional 85%"
+  vineyard = quinta
+  currentOwner = quinta
+  ivdp = ivdp
+  retailer = vinishop
+  history = []
+  certificationHash = None
+  ipfsCid = None
+  status = Pending
+  bottleQR = qr
+
+-- ---------------------------------------------------------------------------
+-- Task 3.5 — a RECALLED batch cannot be transferred
+-- ---------------------------------------------------------------------------
+testRecallBlocksTransfer : Script ()
+testRecallBlocksTransfer = do
+  quinta   <- allocateParty "QuintaDoVale"
+  sandeman <- allocateParty "SandemanWinery"
+  ivdp     <- allocateParty "IVDP"
+  logis    <- allocateParty "LogisTrans"
+  vinishop <- allocateParty "ViniShopOslo"
+  now <- getTime
+
+  -- (a) create + move to winery
+  batch0 <- submitMulti [quinta] [] $ createCmd (newBatch quinta ivdp vinishop "PW-2026-0099" "QR-NFC-99999")
+  prop   <- submitMulti [quinta] [] $ exerciseCmd batch0 ProposeTransfer with
+              newOwner = sandeman; logisticsNote = None; now
+  batchW <- submitMulti [sandeman] [] $ exerciseCmd prop AcceptTransfer
+
+  -- (b) certify it
+  batchReq  <- submitMulti [sandeman] [] $ exerciseCmd batchW RequestCertification with now
+  batchCert <- submitMulti [ivdp] [] $ exerciseCmd batchReq IssueCertification with
+                 hash = "sha256:deadbeef"; cid = "QmRecall"; now
+
+  -- (c) IVDP issues a recall
+  batchRecalled <- submitMulti [ivdp] [] $ exerciseCmd batchCert RecallBatch with
+                     reason = "Contaminacao detectada no lote PW-2026-0099"; now
+
+  -- (d) any attempt to transfer a RECALLED batch must FAIL
+  submitMultiMustFail [sandeman] [] $ exerciseCmd batchRecalled ProposeTransfer with
+    newOwner = logis; logisticsNote = None; now
+
+  pure ()
+
+-- ---------------------------------------------------------------------------
+-- Task 3.3 — IVDP rejection: status becomes REJECTED and cannot be certified
+-- ---------------------------------------------------------------------------
+testRejectCertification : Script ()
+testRejectCertification = do
+  quinta   <- allocateParty "QuintaDoVale"
+  sandeman <- allocateParty "SandemanWinery"
+  ivdp     <- allocateParty "IVDP"
+  vinishop <- allocateParty "ViniShopOslo"
+  now <- getTime
+
+  batch0 <- submitMulti [quinta] [] $ createCmd (newBatch quinta ivdp vinishop "PW-2026-0100" "QR-NFC-00100")
+  prop   <- submitMulti [quinta] [] $ exerciseCmd batch0 ProposeTransfer with
+              newOwner = sandeman; logisticsNote = None; now
+  batchW <- submitMulti [sandeman] [] $ exerciseCmd prop AcceptTransfer
+  batchReq <- submitMulti [sandeman] [] $ exerciseCmd batchW RequestCertification with now
+
+  -- IVDP rejects
+  batchRej <- submitMulti [ivdp] [] $ exerciseCmd batchReq RejectCertification with
+                reason = "Parametros DOC fora dos limites"; now
+
+  -- status is REJECTED ...
+  Some wb <- queryContractId ivdp batchRej
+  wb.status === Rejected
+
+  -- ... and a rejected batch can no longer be certified
+  submitMultiMustFail [ivdp] [] $ exerciseCmd batchRej IssueCertification with
+    hash = "x"; cid = "y"; now
+
+  pure ()
